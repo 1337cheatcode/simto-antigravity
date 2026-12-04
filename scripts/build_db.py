@@ -24,6 +24,22 @@ import pymupdf
 DEFAULT_PDF_URL = "https://drive.google.com/uc?export=download&id=1T6JS0CIxz5DCYww0-D4PpgWRb6C34i5l"
 UUID_NAMESPACE = uuid.UUID("7f3b6a2c-4c8d-4e9b-9b6e-2d9f8d2c1a01")
 
+SIMULASI_FILES = [
+    ("19uPliZK4gKCCW2a9AqiLIaISz1wiGsiF", "1_SIMULASI_CPNS_2024.pdf", 1),
+    ("1XlsgF1ol1SdIRKveHsCbbj2C-5vkF8AD", "2_SIMULASI_CPNS_2024.pdf", 2),
+    ("19o3t1M-OEj3gXvQyc9pn5cER7uUOoUk1", "3_SIMULASI_CPNS_2024.pdf", 3),
+    ("1fWcbo6VCPmY7CA0LWQgVqVp6WnygtGpX", "4_SIMULASI_CPNS_2024.pdf", 4),
+    ("1wXYFfB11j2hBiWFBKMzHGS_VmLw_slLo", "5_SIMULASI_CPNS_2024.pdf", 5),
+    ("1fiFpP4PWiNAG0tFvrMxBjWqsWp_IHnFs", "6_SIMULASI_CPNS_2024.pdf", 6),
+    ("10oKXb3lO6e228PPz1y2WJ5HgOyIgRzFt", "7_SIMULASI_CPNS_2024.pdf", 7),
+    ("1djGYoJGGj3NuO1ItZDo4e6gyf0W40nA0", "8_SIMULASI_CPNS_2024.pdf", 8),
+    ("1BgRsg8tQUdwczcBRvyJkpnDOFl5lDIV1", "9_SIMULASI_CPNS_2024.pdf", 9),
+    ("1ai6oD79eKaANQzdSaOvZjS3S73QMhnxW", "10_SIMULASI_CPNS_2024.pdf", 10),
+]
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ekstra_bonus_data import EKSTRA_BONUS_QUESTIONS
+
 # Normalisasi nama subtes agar konsisten antara Bagian 1 (Soal) dan Bagian 2 (Kunci)
 SUBTES_CANON = {
     "PANCASILA": ("twk", "Pancasila"),
@@ -783,7 +799,166 @@ def parse_answer_keys(sections: list[tuple[str, str, list[str]]]) -> tuple[dict,
     return keys, tkp_weights
 
 
-def build_database(pdf_path: Path, db_path: Path) -> None:
+def join_simulasi_lines(lines: list[str]) -> str:
+    """Gabungkan baris teks dari PDF Simulasi 2024 (pertahankan tanda hubung di akhir baris)."""
+    if not lines:
+        return ""
+    out = []
+    for raw in lines:
+        line = re.sub(r"[ \t]+", " ", raw.replace("\xa0", " ")).strip()
+        if not line:
+            continue
+        if not out:
+            out.append(line)
+            continue
+        prev = out[-1]
+        if prev.endswith("-"):
+            # Tangani kasus "laki -\nlaki" -> "laki-laki" serta pemenggalan "perundang-\nundangan"
+            if prev.endswith(" -"):
+                out[-1] = prev[:-2] + "-" + line
+            else:
+                out[-1] = prev + line
+        else:
+            out.append(line)
+    text = " ".join(out)
+    text = re.sub(r"\blaki\s*-\s*laki\b", "laki-laki", text, flags=re.I)
+    return clean_text_artifacts(text)
+
+
+def parse_simulasi_question_block(lines: list[str]) -> dict | None:
+    """Pisahkan satu soal Simulasi 2024 menjadi stem `soal` dan opsi `a..e` (huruf kecil/besar)."""
+    markers = []
+    next_expected = "a"
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        m = re.match(r"^([a-eA-E])\.\s*(.*)$", stripped)
+        if m and m.group(1).lower() == next_expected:
+            markers.append((idx, next_expected))
+            if next_expected == "e":
+                next_expected = None
+            else:
+                next_expected = chr(ord(next_expected) + 1)
+
+    if len(markers) != 5 or [m[1] for m in markers] != ["a", "b", "c", "d", "e"]:
+        return None
+
+    stem_lines = lines[: markers[0][0]]
+    stem = join_simulasi_lines(stem_lines)
+
+    opts = {}
+    for k, letter in enumerate(["a", "b", "c", "d", "e"]):
+        start_idx = markers[k][0]
+        end_idx = markers[k + 1][0] if k + 1 < 5 else len(lines)
+        first_line = re.sub(r"^[a-eA-E]\.\s*", "", lines[start_idx].strip(), count=1)
+        seg = [first_line] + lines[start_idx + 1 : end_idx]
+        opts[letter] = join_simulasi_lines(seg)
+
+    if not stem or any(not opts[c] for c in ("a", "b", "c", "d", "e")):
+        return None
+    return {
+        "soal": stem,
+        "a": opts["a"],
+        "b": opts["b"],
+        "c": opts["c"],
+        "d": opts["d"],
+        "e": opts["e"],
+    }
+
+
+def parse_simulasi_pdf(pdf_path: Path, sim_number: int) -> tuple[list[tuple], dict]:
+    """Ekstrak seluruh soal & kunci dari 1 file `SIMULASI CPNS 2024.pdf`."""
+    doc = pymupdf.open(str(pdf_path))
+    lines = []
+    for p in doc:
+        mid = p.rect.width * 0.48
+        blks = [b for b in p.get_text("blocks") if b[6] == 0]
+        left = sorted([b for b in blks if b[0] < mid], key=lambda b: (round(b[1], 1), b[0]))
+        right = sorted([b for b in blks if b[0] >= mid], key=lambda b: (round(b[1], 1), b[0]))
+        for b in left + right:
+            for l in b[4].splitlines():
+                s = l.strip()
+                if s:
+                    lines.append(s)
+
+    pemb_idx = next((idx for idx, l in enumerate(lines) if l.strip().lower() == "pembahasan"), -1)
+    if pemb_idx == -1:
+        raise RuntimeError(f"Header 'Pembahasan' tidak ditemukan di {pdf_path.name}")
+
+    q_lines = lines[:pemb_idx]
+    k_lines = lines[pemb_idx + 1 :]
+
+    expected = 1
+    q_blocks = []
+    cur_no, cur_buf = None, []
+    for l in q_lines:
+        m = re.match(r"^(\d{1,3})\.\s*(.*)$", l)
+        if m and int(m.group(1)) == expected:
+            if cur_no is not None:
+                q_blocks.append((cur_no, cur_buf))
+            cur_no = expected
+            expected += 1
+            rest = m.group(2).strip()
+            cur_buf = [rest] if rest else []
+            continue
+        if cur_no is not None:
+            cur_buf.append(l)
+    if cur_no is not None:
+        q_blocks.append((cur_no, cur_buf))
+
+    k_map = {}
+    for l in k_lines:
+        m = re.match(r"^(\d{1,3})\.\s*Jawaban\s*:\s*([a-eA-E])\b", l)
+        if m:
+            k_map[int(m.group(1))] = m.group(2).lower()
+    # Typo PDF Simulasi #6 nomor 12 ("12. Jawaban : I" padahal pembahasan menyebut alinea II -> opsi b)
+    if sim_number == 6 and 12 not in k_map:
+        k_map[12] = "b"
+
+    subtes = f"Simulasi CPNS 2024 #{sim_number}"
+    out_rows = []
+    skipped_parse = []
+    skipped_key = []
+
+    for no, buf in q_blocks:
+        parsed = parse_simulasi_question_block(buf)
+        if not parsed:
+            skipped_parse.append(no)
+            continue
+        kunci = k_map.get(no)
+        if not kunci:
+            skipped_key.append(no)
+            continue
+        if no <= 30:
+            jenis = "twk"
+        elif no <= 65:
+            jenis = "tiu"
+        else:
+            jenis = "tkp"
+
+        row_uuid = str(uuid.uuid5(UUID_NAMESPACE, f"sim2024|{sim_number}|{no}"))
+        out_rows.append((
+            row_uuid,
+            jenis,
+            subtes,
+            parsed["soal"],
+            parsed["a"],
+            parsed["b"],
+            parsed["c"],
+            parsed["d"],
+            parsed["e"],
+            kunci,
+        ))
+
+    stat = {
+        "blocks": len(q_blocks),
+        "matched": len(out_rows),
+        "skipped_parse": skipped_parse,
+        "skipped_key": skipped_key,
+    }
+    return out_rows, stat
+
+
+def build_database(pdf_path: Path, db_path: Path, simulasi_dir: Path | None = None) -> None:
     doc = pymupdf.open(str(pdf_path))
     print(f"Membuka PDF: {pdf_path} ({len(doc)} halaman)")
 
@@ -899,6 +1074,75 @@ def build_database(pdf_path: Path, db_path: Path) -> None:
             "skipped_key": skipped_key,
         }
 
+    # Tambahkan 10 PDF Simulasi CPNS 2024 & Ekstra Bonus dengan deduplikasi persis
+    seen_sigs = set()
+    dedup_rows = []
+    dup_count = 0
+
+    def _row_sig(r: tuple) -> tuple:
+        norm = lambda s: re.sub(r"\s+", " ", s).strip().lower()
+        return (r[1], norm(r[3]), norm(r[4]), norm(r[5]), norm(r[6]), norm(r[7]), norm(r[8]))
+
+    for r in rows:
+        sig = _row_sig(r)
+        if sig in seen_sigs:
+            dup_count += 1
+            continue
+        seen_sigs.add(sig)
+        dedup_rows.append(r)
+
+    sim_stats = []
+    if simulasi_dir is not None:
+        simulasi_dir.mkdir(parents=True, exist_ok=True)
+        for fid, fname, sim_no in SIMULASI_FILES:
+            sp = simulasi_dir / fname
+            if not sp.exists():
+                download_pdf(f"https://drive.google.com/uc?export=download&id={fid}", sp)
+            s_rows, s_stat = parse_simulasi_pdf(sp, sim_no)
+            added = 0
+            dups = 0
+            for r in s_rows:
+                for col_val in r[3:9]:
+                    if re.search(r"\bA\.\s.+\bB\.\s", col_val):
+                        raise RuntimeError(f"Terdeteksi soal menempel pada [{r[2]}]: {col_val[:120]}")
+                sig = _row_sig(r)
+                if sig in seen_sigs:
+                    dups += 1
+                    dup_count += 1
+                    continue
+                seen_sigs.add(sig)
+                dedup_rows.append(r)
+                added += 1
+            sim_stats.append((f"Simulasi CPNS 2024 #{sim_no}", s_stat, added, dups))
+
+    # Tambahkan 58 soal teks dari Ekstra Bonus Simulasi SKD CPNS1.pdf
+    ekstra_added = 0
+    ekstra_dups = 0
+    for q in EKSTRA_BONUS_QUESTIONS:
+        row_uuid = str(uuid.uuid5(UUID_NAMESPACE, f"ekstra_bonus|{q['id']}"))
+        r = (
+            row_uuid,
+            q["jenis_soal"],
+            q["jenis_subtes"],
+            clean_text_artifacts(q["soal"]),
+            clean_text_artifacts(q["a"]),
+            clean_text_artifacts(q["b"]),
+            clean_text_artifacts(q["c"]),
+            clean_text_artifacts(q["d"]),
+            clean_text_artifacts(q["e"]),
+            q["kunci"].lower(),
+        )
+        sig = _row_sig(r)
+        if sig in seen_sigs:
+            ekstra_dups += 1
+            dup_count += 1
+            continue
+        seen_sigs.add(sig)
+        dedup_rows.append(r)
+        ekstra_added += 1
+
+    rows = dedup_rows
+
     # Tulis database SQLite
     db_path.parent.mkdir(parents=True, exist_ok=True)
     if db_path.exists():
@@ -949,27 +1193,41 @@ def build_database(pdf_path: Path, db_path: Path) -> None:
     conn.close()
 
     # Ringkasan & validasi
-    print("\n=== Ringkasan Ekstraksi Per Subtes ===")
-    totals = {"twk": 0, "tiu": 0, "tkp": 0}
+    print("\n=== Ringkasan Ekstraksi Bank Soal HOTS ===")
     for (jenis, subtes), st in stats.items():
-        totals[jenis] += st["matched"]
         warn = ""
         if st["skipped_parse"] or st["skipped_key"]:
             warn = f" | skip_parse={st['skipped_parse']} skip_key={st['skipped_key']}"
         print(f"  [{jenis.upper()}] {subtes:<40} : {st['matched']:>3}/{st['blocks']:<3}{warn}")
 
-    print("\nTotal tersimpan -> TWK:", totals["twk"], "| TIU:", totals["tiu"], "| TKP:", totals["tkp"], "| Total:", sum(totals.values()))
+    if sim_stats:
+        print("\n=== Ringkasan Ekstraksi 10 Simulasi CPNS 2024 ===")
+        for label, st, added, dups in sim_stats:
+            warn = ""
+            if st["skipped_parse"] or st["skipped_key"]:
+                warn = f" | skip_parse={st['skipped_parse']} skip_key={st['skipped_key']}"
+            print(f"  {label:<40} : {st['matched']:>3}/{st['blocks']:<3} (masuk={added}, duplikat={dups}){warn}")
+
+    print(f"\n=== Ringkasan Ekstra Bonus ===")
+    print(f"  Ekstra Bonus Simulasi SKD CPNS           : {ekstra_added:>3}/{len(EKSTRA_BONUS_QUESTIONS)} (duplikat={ekstra_dups})")
+
+    totals = {"twk": 0, "tiu": 0, "tkp": 0}
+    for r in rows:
+        totals[r[1]] += 1
+    print(f"\nTotal unik tersimpan (duplikat dilewati={dup_count}) -> TWK: {totals['twk']} | TIU: {totals['tiu']} | TKP: {totals['tkp']} | Total: {sum(totals.values())}")
     print("Database ditulis ke:", db_path)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build SQLite CPNS question bank from PDF.")
-    parser.add_argument("--pdf", type=str, default="", help="Path ke file PDF sumber soal.")
+    parser.add_argument("--pdf", type=str, default="", help="Path ke file PDF Bank Soal HOTS.")
+    parser.add_argument("--simulasi-dir", type=str, default="", help="Folder berisi 10 PDF SIMULASI CPNS 2024.")
     parser.add_argument("--out", type=str, default="data/soal_cpns.sqlite", help="Path output database SQLite.")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
     pdf_path = Path(args.pdf) if args.pdf else repo_root / "data" / "bank_soal.pdf"
+    simulasi_dir = Path(args.simulasi_dir) if args.simulasi_dir else repo_root / "data" / "simulasi_pdfs"
     db_path = Path(args.out)
     if not db_path.is_absolute():
         db_path = repo_root / db_path
@@ -977,7 +1235,7 @@ def main() -> int:
     if not pdf_path.exists():
         download_pdf(DEFAULT_PDF_URL, pdf_path)
 
-    build_database(pdf_path, db_path)
+    build_database(pdf_path, db_path, simulasi_dir=simulasi_dir)
     return 0
 
 

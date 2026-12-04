@@ -393,9 +393,21 @@
         var kunci = info ? info.kunci : null;
 
         if (jenis === 'tkp') {
-          var pts = ans && tkpMap[qUuid] ? tkpMap[qUuid][ans] || 0 : 0;
+          var hasWeights = Boolean(tkpMap[qUuid]);
+          var pts = 0;
+          if (hasWeights) {
+            pts = ans ? tkpMap[qUuid][ans] || 0 : 0;
+          } else {
+            pts = ans && kunci && ans === kunci ? 5 : 0;
+          }
           tkpScore += pts;
-          detail[qUuid] = { jenis: 'tkp', ans: ans, kunci: kunci, pts: pts, weights: tkpMap[qUuid] || null };
+          detail[qUuid] = {
+            jenis: 'tkp',
+            ans: ans,
+            kunci: kunci,
+            pts: pts,
+            weights: tkpMap[qUuid] || null,
+          };
         } else if (jenis === 'twk') {
           var okTwk = Boolean(ans && kunci && ans === kunci);
           if (okTwk) {
@@ -491,7 +503,7 @@
         if (optVal === d.kunci) {
           item.classList.add('is-correct-opt');
         } else if (d.ans && optVal === d.ans && d.ans !== d.kunci) {
-          if (d.jenis !== 'tkp') {
+          if (d.jenis !== 'tkp' || !d.weights) {
             item.classList.add('is-wrong-opt');
           }
         }
@@ -501,20 +513,29 @@
       if (fb) {
         fb.removeAttribute('hidden');
         if (d.jenis === 'tkp') {
-          var w = d.weights || {};
-          var summary = ['a', 'b', 'c', 'd', 'e']
-            .map(function (l) {
-              return l.toUpperCase() + ':' + (w[l] || '-');
-            })
-            .join(' | ');
-          fb.textContent =
-            'Skor Anda: +' +
-            d.pts +
-            ' (Opsi terbaik: ' +
-            String(d.kunci || '').toUpperCase() +
-            ') — Bobot [' +
-            summary +
-            ']';
+          if (d.weights) {
+            var w = d.weights;
+            var summary = ['a', 'b', 'c', 'd', 'e']
+              .map(function (l) {
+                return l.toUpperCase() + ':' + (w[l] || '-');
+              })
+              .join(' | ');
+            fb.textContent =
+              'Skor Anda: +' +
+              d.pts +
+              ' (Opsi terbaik: ' +
+              String(d.kunci || '').toUpperCase() +
+              ') — Bobot [' +
+              summary +
+              ']';
+          } else {
+            fb.textContent =
+              'Skor Anda: +' +
+              d.pts +
+              ' (Kunci jawaban terbaik: ' +
+              String(d.kunci || '').toUpperCase() +
+              ')';
+          }
         } else if (d.ans === d.kunci) {
           fb.textContent = 'Jawaban benar (+5). Kunci: ' + String(d.kunci || '').toUpperCase();
         } else {
