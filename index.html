@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Simulasi Tryout SKD CPNS</title>
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <main class="start-shell">
+    <section class="start-card">
+      <span class="brand-badge">CAT SKD CPNS &bull; sql.js</span>
+      <h1>Simulasi Tryout CPNS</h1>
+      <p class="start-subtitle">
+        Latihan soal Seleksi Kompetensi Dasar (SKD) berbasis static HTML dengan database soal SQLite lokal via <code>sql.js</code>.
+      </p>
+
+      <div class="spec-grid">
+        <div class="spec-item">
+          <span class="spec-label">TWK (Wawasan Kebangsaan)</span>
+          <span class="spec-value">30 Soal</span>
+        </div>
+        <div class="spec-item">
+          <span class="spec-label">TIU (Intelegensi Umum)</span>
+          <span class="spec-value">35 Soal</span>
+        </div>
+        <div class="spec-item">
+          <span class="spec-label">TKP (Karakteristik Pribadi)</span>
+          <span class="spec-value">45 Soal</span>
+        </div>
+        <div class="spec-item">
+          <span class="spec-label">Durasi Simulasi</span>
+          <span class="spec-value">100 Menit</span>
+        </div>
+      </div>
+
+      <div class="bank-status" id="bank-status">
+        Memeriksa bank soal <code>data/soal_cpns.sqlite</code>...
+      </div>
+
+      <form id="start-form" method="POST" action="index.html">
+        <button type="submit" class="btn-primary" id="btn-mulai">Mulai Tes</button>
+      </form>
+
+      <p class="start-note" id="mode-note">
+        Menekan tombol akan membuat halaman tes baru dengan nama <code>&lt;uuid&gt;.html</code> dan langsung mengarahkan ke simulasi.
+      </p>
+    </section>
+  </main>
+
+  <script src="assets/vendor/sql-wasm.js"></script>
+  <script>
+    (function () {
+      var bankStatus = document.getElementById('bank-status');
+      var modeNote = document.getElementById('mode-note');
+      var startForm = document.getElementById('start-form');
+      var btnMulai = document.getElementById('btn-mulai');
+      var runtimeMode = 'unknown';
+
+      // Tampilkan statistik bank soal langsung dari data/soal_cpns.sqlite via sql.js
+      (async function loadBankStats() {
+        try {
+          var SQL = await initSqlJs({
+            locateFile: function (file) {
+              return 'assets/vendor/' + file;
+            },
+          });
+          var resp = await fetch('data/soal_cpns.sqlite');
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          var buf = await resp.arrayBuffer();
+          var db = new SQL.Database(new Uint8Array(buf));
+          var res = db.exec('SELECT jenis_soal, COUNT(*) FROM soal GROUP BY jenis_soal');
+          db.close();
+
+          var map = { twk: 0, tiu: 0, tkp: 0 };
+          if (res[0]) {
+            res[0].values.forEach(function (row) {
+              map[row[0]] = row[1];
+            });
+          }
+          var total = map.twk + map.tiu + map.tkp;
+          bankStatus.innerHTML =
+            'Bank soal siap: <strong>' +
+            total +
+            ' soal</strong> (TWK: ' +
+            map.twk +
+            ', TIU: ' +
+            map.tiu +
+            ', TKP: ' +
+            map.tkp +
+            ')';
+        } catch (err) {
+          bankStatus.textContent = 'Gagal memuat bank soal: ' + (err && err.message ? err.message : err);
+        }
+      })();
+
+      async function detectMode() {
+        try {
+          var resp = await fetch('__simto_mode', { cache: 'no-store' });
+          if (resp.ok) {
+            var json = await resp.json();
+            if (json && json.mode === 'server') {
+              runtimeMode = 'server';
+              if ('serviceWorker' in navigator) {
+                var regs = await navigator.serviceWorker.getRegistrations();
+                await Promise.all(regs.map(function (r) { return r.unregister(); }));
+              }
+              return;
+            }
+          }
+        } catch (_) {}
+
+        runtimeMode = 'static';
+        if ('serviceWorker' in navigator) {
+          try {
+            await navigator.serviceWorker.register('sw.js');
+            await navigator.serviceWorker.ready;
+            modeNote.textContent =
+              'Mode static aktif (Service Worker + sql.js): POST ke index.html akan membuat <uuid>.html dan mengalihkan otomatis.';
+          } catch (err) {
+            modeNote.textContent =
+              'Gagal mengaktifkan Service Worker untuk mode static: ' + (err && err.message ? err.message : err);
+          }
+        } else {
+          modeNote.textContent =
+            'Browser tidak mendukung Service Worker; jalankan melalui Node (npm start) agar POST index.html berfungsi.';
+        }
+      }
+
+      var modeReady = detectMode();
+
+      startForm.addEventListener('submit', async function (ev) {
+        if (runtimeMode === 'server') {
+          btnMulai.disabled = true;
+          btnMulai.textContent = 'Menyiapkan Soal...';
+          return;
+        }
+
+        ev.preventDefault();
+        btnMulai.disabled = true;
+        btnMulai.textContent = 'Menyiapkan Soal...';
+
+        await modeReady;
+
+        if (runtimeMode === 'static' && 'serviceWorker' in navigator) {
+          await navigator.serviceWorker.ready;
+          if (!navigator.serviceWorker.controller) {
+            await new Promise(function (resolve) {
+              var done = false;
+              navigator.serviceWorker.addEventListener('controllerchange', function () {
+                if (!done) {
+                  done = true;
+                  resolve();
+                }
+              });
+              setTimeout(function () {
+                if (!done) {
+                  done = true;
+                  resolve();
+                }
+              }, 800);
+            });
+          }
+        }
+
+        startForm.submit();
+      });
+    })();
+  </script>
+</body>
+</html>

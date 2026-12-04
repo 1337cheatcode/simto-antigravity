@@ -1,0 +1,13 @@
+{
+  "name": "simto-cpns",
+  "version": "1.0.0",
+  "description": "Simulasi Tryout CPNS berbasis static HTML dan sql.js",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build-db": "python scripts/build_db.py"
+  },
+  "dependencies": {
+    "sql.js": "^1.12.0"
+  }
+}
